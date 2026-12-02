@@ -172,6 +172,7 @@
   .back { margin-bottom: 14px; }
   .prow { display: grid; grid-template-columns: 72px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; }
   .prow .bar { margin: 0; }
+  .add-more .ghost { width: 100%; min-height: 48px; border-style: dashed; }
 </style>
 </head>
 <body>
@@ -443,7 +444,7 @@ function specialHead() {
 
 function sonderView() {
   const sp = special;
-  const main = sp.slots.filter((s) => s.page === "main");
+  const main = sp.slots.filter((s) => s.page === "main" && !s.follows);
   const fragen = sp.slots.filter((s) => s.page === "fragen");
   const fragenDone = fragen.filter((s) => statusOf(s) === "done").length;
   const fragenComplete = fragenDone === fragen.length;
@@ -451,17 +452,34 @@ function sonderView() {
   const done = main.filter((s) => !s.optional && isDone(s));
   const optional = main.filter((s) => s.optional);
   const link = fragenCard(fragenDone, fragen.length);
-  const openItems = [...todo.map(slotCard), fragenComplete ? null : link].filter(Boolean);
-  const doneItems = [...done.map(slotCard), fragenComplete ? link : null].filter(Boolean);
+  const openCount = todo.length + (fragenComplete ? 0 : 1);
+  const doneCount = done.length + (fragenComplete ? 1 : 0);
   return [
     sp.people ? peopleCard() : null,
     h("section", {},
-      h("h2", { text: openItems.length ? `Noch zu tun (${openItems.length})` : "Alles erledigt, danke!" }),
-      openItems.length ? h("ul", { class: "items" }, openItems)
+      h("h2", { text: openCount ? `Noch zu tun (${openCount})` : "Alles erledigt, danke!" }),
+      openCount ? h("ul", { class: "items" }, [...todo.flatMap(cardGroup), fragenComplete ? null : link].filter(Boolean))
         : h("div", { class: "card empty-state", text: "Du kannst trotzdem noch alles ansehen und ändern." })),
-    h("section", {}, h("h2", { text: "Extras" }), h("ul", { class: "items" }, optional.map(slotCard))),
-    doneItems.length ? h("section", {}, h("h2", { text: `Erledigt (${doneItems.length})` }), h("ul", { class: "items" }, doneItems)) : null,
+    h("section", {}, h("h2", { text: "Extras" }), h("ul", { class: "items" }, optional.flatMap(cardGroup))),
+    doneCount ? h("section", {}, h("h2", { text: `Erledigt (${doneCount})` }),
+      h("ul", { class: "items" }, [...done.flatMap(cardGroup), fragenComplete ? link : null].filter(Boolean))) : null,
   ];
+}
+
+// Extra copies of a card (a second or third vacation) sit right under it. Empty ones stay hidden
+// until "+ Weiteren …" is tapped.
+const revealed = new Set();
+const ADD_LABEL = { urlaub: "+ Weiteren Urlaub dazunehmen" };
+const hasData = (s) => Object.keys(special.entries[s.id] || {}).length > 0;
+function cardGroup(slot) {
+  const extra = special.slots.filter((s) => s.follows === slot.id);
+  const shown = extra.filter((s) => hasData(s) || revealed.has(s.id) || openSlot === s.id);
+  const next = extra.find((s) => !shown.includes(s));
+  const add = next && hasData(slot) ? h("li", { class: "add-more" }, h("button", {
+    class: "ghost", type: "button", text: ADD_LABEL[slot.id] || "+ Noch einen dazunehmen",
+    onclick: () => { revealed.add(next.id); openCard(next.id); },
+  })) : null;
+  return [slotCard(slot), ...shown.map(slotCard), add].filter(Boolean);
 }
 
 function fragenView() {
@@ -531,6 +549,8 @@ function slotForm(slot, data) {
   const d = (sdraft[slot.id] ??= {});
   const form = h("div", { class: "sform" });
   for (const f of slot.fields) {
+    // e.g. photo 2 appears once photo 1 is uploaded (and stays visible if it already has something)
+    if (f.after && !data[f.after] && !data[f.key]) continue;
     const id = `f-${slot.id}-${f.key}`;
     const label = h("label", { class: "field", for: f.type === "photo" ? null : id }, f.label, f.optional ? h("span", { class: "opt", text: " (freiwillig)" }) : null);
     if (f.type === "photo") { form.append(label, photoField(slot, f, data[f.key])); continue; }
