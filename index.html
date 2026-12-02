@@ -139,6 +139,39 @@
   .fchip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
   .owner { font-weight: 700; color: var(--ink); }
   a.ghost { display: inline-flex; align-items: center; text-decoration: none; }
+  /* Sonderausgabe cards */
+  .bar.big { height: 8px; margin-top: 10px; }
+  .how p + p { margin-top: 6px; }
+  .scard-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .scard h3 { font-family: var(--serif); font-size: 19px; line-height: 1.2; margin: 0; }
+  .scard > .hint { margin-top: 4px; }
+  .scard.open { border-color: var(--ink); }
+  .chip { flex: none; }
+  .chip.todo { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+  .missing { font-size: 14px; color: var(--muted); margin-top: 8px; }
+  .sform input[type="text"] {
+    width: 100%; min-height: 48px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); font: 16px/1.4 var(--sans);
+  }
+  .sform input[type="text"]:focus, .sform textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sform textarea { min-height: 120px; }
+  .opt { font-weight: 400; color: var(--muted); }
+  .pfield { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: center; }
+  .pfield .bar { grid-column: 1 / -1; }
+  .pthumb {
+    width: 96px; height: 96px; border-radius: 10px; background: var(--line); display: grid; place-items: center;
+    overflow: hidden; font-size: 12px; color: var(--muted); text-align: center; padding: 4px;
+  }
+  .pthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pthumb.small { width: 56px; height: 56px; padding: 0; }
+  .pthumb:has(img) { padding: 0; }
+  .thumbs-row { display: flex; gap: 6px; margin-top: 10px; }
+  .pactions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pickbtn { position: relative; overflow: hidden; cursor: pointer; }
+  .pickbtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .back { margin-bottom: 14px; }
+  .prow { display: grid; grid-template-columns: 72px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; }
+  .prow .bar { margin: 0; }
 </style>
 </head>
 <body>
@@ -149,7 +182,9 @@
 
 <script>
 "use strict";
-const API = "https://xjqkfbprevuvqbgdrgcx.supabase.co/functions/v1/kinderzeitung/api/";
+// Local testing only: ?api=<mock url> works on localhost, never on the published page.
+const DEV_API = ["localhost", "127.0.0.1"].includes(location.hostname) ? new URLSearchParams(location.search).get("api") : null;
+const API = DEV_API || "https://xjqkfbprevuvqbgdrgcx.supabase.co/functions/v1/kinderzeitung/api/";
 const HALF_A4 = 1500; // characters, roughly half an A4 page of running text
 
 // ---------- token: from the personal link (#t=…), remembered on this device
@@ -205,10 +240,10 @@ async function api(path, opts = {}) {
 }
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-function upload(form, onProgress) {
+function upload(form, onProgress, path = "upload") {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open("POST", API + "upload");
+    x.open("POST", API + path);
     x.setRequestHeader("x-kz-token", TOKEN);
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => {
@@ -238,15 +273,27 @@ async function loadThumb(id, box, attempt = 0) {
 // ---------- state
 let state = null;
 let admin = null; // Redaktion view data (only for the editor)
+let special = null; // Sonderausgabe: card definitions, my entries, progress
+let openSlot = null; // card being edited
+const sdraft = {};   // unsaved texts per card: { slot: { field: value } }
+// Until Christmas the page shows only the Sonderausgabe (no monthly tabs); afterwards the monthly view returns.
+const SPECIAL_ONLY = new Date() < new Date("2026-12-25T00:00:00+01:00");
 let view = "mine";
 try { view = localStorage.getItem("kz-view") || "mine"; } catch {}
+if (SPECIAL_ONLY) view = "sonder";
 const draft = { category: null, files: [], text: "" };
 const adminFilter = { person: "all", category: "all" };
 
 async function refresh(data) {
-  state = data || (await api("me"));
+  const [me] = await Promise.all([data || api("me"), special ? null : loadSpecial()]);
+  state = me;
+  if (!special && (view === "sonder" || view === "fragen")) view = "mine";
   if (state.isAdmin && view === "redaktion") await loadAdmin();
   render();
+}
+
+async function loadSpecial() {
+  try { special = await api("special"); } catch (e) { special = null; console.warn("Sonderausgabe nicht verfügbar", e); }
 }
 
 async function loadAdmin(issue) {
@@ -256,6 +303,7 @@ async function loadAdmin(issue) {
 
 async function switchView(id) {
   view = id;
+  openSlot = null;
   try { localStorage.setItem("kz-view", id); } catch {}
   if (id === "redaktion" && !admin) await loadAdmin();
   render();
@@ -269,11 +317,12 @@ const chip = (id, n) => h("span", { class: "chip" + (n ? " done" : "") }, n ? sv
 // ---------- render
 function render() {
   const s = state;
+  const isSpecial = special && (view === "sonder" || view === "fragen");
   const isRed = s.isAdmin && view === "redaktion";
   document.getElementById("app").replaceChildren(...[
-    masthead(),
-    s.isAdmin ? tabs() : null,
-    ...(isRed ? redaktionView() : mineView()),
+    isSpecial ? specialHead() : masthead(),
+    tabs(),
+    ...(isSpecial ? (view === "fragen" ? fragenView() : sonderView()) : isRed ? redaktionView() : mineView()),
     h("footer", { text: isRed ? "Diesen Bereich siehst nur du." : "Diese Seite ist nur für dich. Bitte gib den Link nicht weiter." }),
   ].filter(Boolean));
 }
@@ -295,7 +344,16 @@ function tabs() {
   const tab = (id, label) => h("button", {
     type: "button", role: "tab", class: "tab", "aria-selected": String(view === id), onclick: () => switchView(id),
   }, label);
-  return h("div", { class: "tabs", role: "tablist" }, tab("mine", "Meine Beiträge"), tab("redaktion", "Redaktion"));
+  if (SPECIAL_ONLY && special) return null;
+  const list = [
+    special ? tab("sonder", "Sonderausgabe") : null,
+    tab("mine", "Monatlich"),
+    state.isAdmin ? tab("redaktion", "Redaktion") : null,
+  ].filter(Boolean);
+  if (view === "fragen") list[0]?.setAttribute("aria-selected", "true");
+  return list.length > 1
+    ? h("div", { class: "tabs", role: "tablist", style: `grid-template-columns:repeat(${list.length},1fr)` }, list)
+    : null;
 }
 
 function mineView() {
@@ -362,6 +420,211 @@ function redaktionView() {
     ),
   ];
 }
+
+// ---------- Sonderausgabe: one card per piece, plus a subpage for numbers, questions and crossword words
+const MAX_PHOTO = 20 * 1024 * 1024;
+const statusOf = (slot) => special.progress.slots[slot.id];
+const isDone = (slot) => ["done", "optional-done"].includes(statusOf(slot));
+const missingLabels = (slot) => slot.fields
+  .filter((f) => !f.optional && !(special.entries[slot.id] || {})[f.key]).map((f) => f.label);
+
+function specialHead() {
+  const sp = special, p = sp.progress;
+  return h("header", { class: "masthead" },
+    h("p", { class: "eyebrow", text: "Kinderzeitung · " + sp.title }),
+    h("h1", { text: `Hallo ${sp.name}!` }),
+    h("p", { class: "meta", text: p.done === p.total ? "Alles erledigt, danke!" : `${p.done} von ${p.total} erledigt` }),
+    h("div", { class: "bar big", role: "progressbar", "aria-valuenow": p.done, "aria-valuemax": p.total },
+      h("div", { style: `width:${p.total ? (p.done / p.total) * 100 : 0}%` })),
+    h("span", { class: "deadline", text: sp.daysLeft >= 0
+      ? `Abgabe bis ${sp.deadline} (${daysText(sp.daysLeft)})`
+      : `Abgabe war ${sp.deadline}. Nachreichen geht noch.` }));
+}
+
+function sonderView() {
+  const sp = special;
+  const main = sp.slots.filter((s) => s.page === "main");
+  const fragen = sp.slots.filter((s) => s.page === "fragen");
+  const fragenDone = fragen.filter((s) => statusOf(s) === "done").length;
+  const fragenComplete = fragenDone === fragen.length;
+  const todo = main.filter((s) => !s.optional && !isDone(s));
+  const done = main.filter((s) => !s.optional && isDone(s));
+  const optional = main.filter((s) => s.optional);
+  const link = fragenCard(fragenDone, fragen.length);
+  const openItems = [...todo.map(slotCard), fragenComplete ? null : link].filter(Boolean);
+  const doneItems = [...done.map(slotCard), fragenComplete ? link : null].filter(Boolean);
+  return [
+    sp.people ? peopleCard() : null,
+    h("section", {},
+      h("h2", { text: openItems.length ? `Noch zu tun (${openItems.length})` : "Alles erledigt, danke!" }),
+      openItems.length ? h("ul", { class: "items" }, openItems)
+        : h("div", { class: "card empty-state", text: "Du kannst trotzdem noch alles ansehen und ändern." })),
+    h("section", {}, h("h2", { text: "Extras" }), h("ul", { class: "items" }, optional.map(slotCard))),
+    doneItems.length ? h("section", {}, h("h2", { text: `Erledigt (${doneItems.length})` }), h("ul", { class: "items" }, doneItems)) : null,
+  ];
+}
+
+function fragenView() {
+  const fragen = special.slots.filter((s) => s.page === "fragen");
+  return [h("section", {},
+    h("button", { class: "ghost back", type: "button", text: "← Zurück zur Übersicht", onclick: () => switchView("sonder") }),
+    h("h2", { text: "Zahlen, Fragen & Kreuzworträtsel" }),
+    h("ul", { class: "items" }, fragen.map(slotCard)))];
+}
+
+function fragenCard(done, total) {
+  return h("li", { class: "card scard" },
+    h("div", { class: "scard-head" },
+      h("h3", { text: "Zahlen, Fragen & Kreuzworträtsel" }),
+      done === total ? h("span", { class: "chip done" }, svg(ICON_CHECK), "Erledigt") : h("span", { class: "chip todo", text: `${done} von ${total}` })),
+    h("p", { class: "hint", text: "2026 in Zahlen, fünf Fragen, fünf Wörter fürs Kreuzworträtsel." }),
+    h("div", { class: "actions" }, h("button", { class: "ghost solid", type: "button", text: "Öffnen", onclick: () => switchView("fragen") })));
+}
+
+function peopleCard() {
+  return h("section", {}, h("div", { class: "card" },
+    h("h2", { text: "So weit sind alle" }),
+    ...special.people.map((p) => h("div", { class: "prow" },
+      h("strong", { text: p.name }),
+      h("div", { class: "bar" }, h("div", { style: `width:${p.total ? (p.done / p.total) * 100 : 0}%` })),
+      h("span", { class: "hint", text: `${p.done}/${p.total}` })))));
+}
+
+function statusChip(slot) {
+  const st = statusOf(slot);
+  if (st === "done" || st === "optional-done") return h("span", { class: "chip done" }, svg(ICON_CHECK), st === "done" ? "Erledigt" : "Dabei");
+  if (st === "optional") return h("span", { class: "chip", text: "Optional" });
+  return h("span", { class: "chip todo", text: "Offen" });
+}
+
+function slotCard(slot) {
+  const data = special.entries[slot.id] || {};
+  const li = h("li", { class: "card scard" + (openSlot === slot.id ? " open" : ""), id: "card-" + slot.id },
+    h("div", { class: "scard-head" }, h("h3", { text: slot.title }), statusChip(slot)),
+    h("p", { class: "hint", text: slot.intro }));
+  if (openSlot === slot.id) return li.appendChild(slotForm(slot, data)), li;
+
+  const photos = slot.fields.filter((f) => f.type === "photo" && data[f.key]);
+  if (photos.length) li.append(h("div", { class: "thumbs-row" }, photos.map((f) => {
+    const box = h("div", { class: "pthumb small" });
+    showThumb(slot.id, f.key, box);
+    return box;
+  })));
+  // Once started, say what's still missing ("Fehlt noch: Song · Von wem?").
+  const started = Object.keys(data).length > 0;
+  const missing = started && statusOf(slot) === "open" ? missingLabels(slot) : [];
+  if (missing.length) li.append(h("p", { class: "missing", text: "Fehlt noch: " + missing.slice(0, 3).join(" · ") + (missing.length > 3 ? " …" : "") }));
+  li.append(h("div", { class: "actions" }, h("button", {
+    class: "ghost" + (started || slot.optional ? "" : " solid"), type: "button", text: started ? "Ansehen & ändern" : "Ausfüllen",
+    onclick: () => openCard(slot.id),
+  })));
+  return li;
+}
+
+function openCard(id) {
+  openSlot = id;
+  render();
+  document.getElementById("card-" + id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function slotForm(slot, data) {
+  const d = (sdraft[slot.id] ??= {});
+  const form = h("div", { class: "sform" });
+  for (const f of slot.fields) {
+    const id = `f-${slot.id}-${f.key}`;
+    const label = h("label", { class: "field", for: f.type === "photo" ? null : id }, f.label, f.optional ? h("span", { class: "opt", text: " (freiwillig)" }) : null);
+    if (f.type === "photo") { form.append(label, photoField(slot, f, data[f.key])); continue; }
+    const input = f.type === "textarea"
+      ? h("textarea", { id, placeholder: f.hint || "", rows: 5 })
+      : h("input", { id, type: "text", placeholder: f.hint || "", autocomplete: "off", enterkeyhint: "next" });
+    input.value = f.key in d ? d[f.key] : (data[f.key] ?? "");
+    input.addEventListener("input", (e) => { d[f.key] = e.target.value; });
+    form.append(label, input);
+  }
+  const hasText = slot.fields.some((f) => f.type !== "photo");
+  const save = h("button", { class: "primary", type: "button", text: "Speichern" });
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      if (Object.keys(d).length) special = await post("special/save", { slot: slot.id, data: d });
+      delete sdraft[slot.id];
+      openSlot = null;
+      render();
+      toast("Gespeichert.");
+      document.getElementById("card-" + slot.id)?.scrollIntoView({ block: "nearest" });
+    } catch (e) { toast(e.message, true); save.disabled = false; }
+  });
+  const close = h("button", { class: "ghost", type: "button", text: "Schließen", onclick: () => {
+    if (Object.keys(d).length && !confirm("Deine Änderungen sind noch nicht gespeichert. Trotzdem schließen?")) return;
+    delete sdraft[slot.id]; openSlot = null; render();
+  } });
+  if (hasText) form.append(save);
+  form.append(h("div", { class: "actions" }, close));
+  return form;
+}
+
+// Thumbnails: local preview right after an upload, else the server's (Drive needs a moment for fresh files).
+const sthumbs = new Map();
+async function showThumb(slot, field, box, attempt = 0) {
+  const key = slot + "/" + field;
+  if (sthumbs.has(key)) return box.replaceChildren(h("img", { src: sthumbs.get(key), alt: "" }));
+  box.textContent = "…";
+  try {
+    const res = await fetch(`${API}special/thumb?slot=${encodeURIComponent(slot)}&field=${encodeURIComponent(field)}`, { headers: { "x-kz-token": TOKEN } });
+    if (!res.ok) throw 0;
+    sthumbs.set(key, URL.createObjectURL(await res.blob()));
+    box.replaceChildren(h("img", { src: sthumbs.get(key), alt: "" }));
+  } catch {
+    if (attempt < 3) setTimeout(() => box.isConnected && showThumb(slot, field, box, attempt + 1), 3000 * (attempt + 1));
+    else box.textContent = "Foto da";
+  }
+}
+
+function photoField(slot, f, ref) {
+  const preview = h("div", { class: "pthumb" });
+  if (ref) showThumb(slot.id, f.key, preview); else preview.textContent = "Noch kein Foto";
+  const bar = h("div", { class: "bar", hidden: true }, h("div"));
+  const input = h("input", { type: "file", accept: "image/*,application/pdf", "aria-label": f.label });
+  const pick = h("label", { class: "ghost pickbtn" }, ref ? "Anderes Foto" : "Foto wählen", input);
+  const box = h("div", { class: "pfield" }, preview, h("div", { class: "pactions" }, pick,
+    ref ? h("button", { class: "ghost danger", type: "button", text: "Entfernen", onclick: () => removePhoto(slot, f, box) }) : null), bar);
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    if (file.size > MAX_PHOTO) return toast("Das Foto ist zu groß (höchstens 20 MB).", true);
+    const form = new FormData();
+    form.append("slot", slot.id); form.append("field", f.key); form.append("file", file, file.name);
+    box.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+    bar.hidden = false;
+    try {
+      special = await upload(form, (p) => (bar.firstChild.style.width = Math.round(p * 100) + "%"), "special/photo");
+      if (file.type.startsWith("image/")) sthumbs.set(slot.id + "/" + f.key, URL.createObjectURL(file));
+      else sthumbs.delete(slot.id + "/" + f.key);
+      render();
+      toast("Foto gespeichert.");
+    } catch (e) {
+      toast(e.message, true);
+      bar.hidden = true; box.querySelectorAll("button, input").forEach((b) => (b.disabled = false));
+    }
+  });
+  return box;
+}
+
+async function removePhoto(slot, f, box) {
+  if (!confirm("Foto wirklich entfernen?")) return;
+  box.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+  try {
+    special = await post("special/photo-delete", { slot: slot.id, field: f.key });
+    sthumbs.delete(slot.id + "/" + f.key);
+    render();
+    toast("Foto entfernt.");
+  } catch (e) { toast(e.message, true); box.querySelectorAll("button, input").forEach((b) => (b.disabled = false)); }
+}
+
+window.addEventListener("beforeunload", (e) => {
+  if (Object.values(sdraft).some((d) => Object.keys(d).length)) e.preventDefault();
+});
 
 function segmented(selected, onPick, compact = false) {
   return h("div", { class: "seg" + (compact ? " compact" : ""), role: "radiogroup", "aria-label": "Kategorie" },
