@@ -180,6 +180,16 @@
   .rvalue { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .pthumb.big { width: 100%; height: auto; aspect-ratio: 4 / 3; max-width: 360px; margin-top: 6px; padding: 0; }
   .add-more .ghost { width: 100%; min-height: 48px; border-style: dashed; }
+  .sform input[type="date"] {
+    width: 100%; min-height: 48px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); font: 16px/1.4 var(--sans);
+  }
+  .scard.changes { border-color: var(--accent); }
+  .review { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); font-size: 15px; }
+  .review b { display: block; font: 700 12px/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-bottom: 3px; }
+  .review.answered b { color: var(--ok); }
+  .review p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rform textarea { min-height: 80px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -434,6 +444,17 @@ function redaktionView() {
 const MAX_PHOTO = 20 * 1024 * 1024;
 const statusOf = (slot) => special.progress.slots[slot.id];
 const isDone = (slot) => ["done", "optional-done"].includes(statusOf(slot));
+const reviewOf = (slot, src = special) => (src.reviews || {})[slot.id];
+const openReviews = (src = special) => Object.values(src.reviews || {}).filter((r) => !r.answered).length;
+const MONTHS = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+const dateText = (v) => { const [y, m, d] = v.split("-").map(Number); return `${d}. ${MONTHS[m - 1]} ${y}`; };
+// A card's note from the editor: "Änderung erbeten" until the card is saved again, then "Überarbeitet".
+function reviewBox(r, forEditor = false) {
+  if (!r) return null;
+  return h("div", { class: "review" + (r.answered ? " answered" : "") },
+    h("b", { text: r.answered ? (forEditor ? "Überarbeitet, bitte nochmal ansehen" : "Überarbeitet, danke! Die Redaktion schaut nochmal drüber") : "Änderung erbeten · Redaktion" }),
+    h("p", { text: r.note }));
+}
 const missingLabels = (slot) => slot.fields
   .filter((f) => !f.optional && !(special.entries[slot.id] || {})[f.key]).map((f) => f.label);
 
@@ -443,6 +464,8 @@ function specialHead() {
     h("p", { class: "eyebrow", text: "Kinderzeitung · " + sp.title }),
     h("h1", { text: `Hallo ${sp.name}!` }),
     h("p", { class: "meta", text: p.done === p.total ? "Alles erledigt, danke!" : `${p.done} von ${p.total} erledigt` }),
+    openReviews() ? h("p", { class: "meta", style: "color:var(--accent);font-weight:600",
+      text: `Die Redaktion hat sich alles angesehen und bittet um ${openReviews() === 1 ? "eine Änderung" : openReviews() + " Änderungen"}.` }) : null,
     h("div", { class: "bar big", role: "progressbar", "aria-valuenow": p.done, "aria-valuemax": p.total },
       h("div", { style: `width:${p.total ? (p.done / p.total) * 100 : 0}%` })),
     h("span", { class: "deadline", text: sp.daysLeft >= 0
@@ -456,8 +479,10 @@ function sonderView() {
   const fragen = sp.slots.filter((s) => s.page === "fragen");
   const fragenDone = fragen.filter((s) => statusOf(s) === "done").length;
   const fragenComplete = fragenDone === fragen.length;
-  const todo = main.filter((s) => !s.optional && !isDone(s));
-  const done = main.filter((s) => !s.optional && isDone(s));
+  // A card counts as open while it, or one of its extra copies (a third vacation), still needs something.
+  const groupDone = (s) => isDone(s) && sp.slots.filter((x) => x.follows === s.id).every((x) => !["open", "changes"].includes(statusOf(x)));
+  const todo = main.filter((s) => !s.optional && !groupDone(s));
+  const done = main.filter((s) => !s.optional && groupDone(s));
   const optional = main.filter((s) => s.optional);
   const link = fragenCard(fragenDone, fragen.length);
   const openCount = todo.length + (fragenComplete ? 0 : 1);
@@ -499,10 +524,12 @@ function fragenView() {
 }
 
 function fragenCard(done, total) {
-  return h("li", { class: "card scard" },
+  const changes = special.slots.some((s) => s.page === "fragen" && statusOf(s) === "changes");
+  return h("li", { class: "card scard" + (changes ? " changes" : "") },
     h("div", { class: "scard-head" },
       h("h3", { text: "Zahlen, Fragen & Kreuzworträtsel" }),
-      done === total ? h("span", { class: "chip done" }, svg(ICON_CHECK), "Erledigt") : h("span", { class: "chip todo", text: `${done} von ${total}` })),
+      changes ? h("span", { class: "chip todo", text: "Änderung erbeten" })
+        : done === total ? h("span", { class: "chip done" }, svg(ICON_CHECK), "Erledigt") : h("span", { class: "chip todo", text: `${done} von ${total}` })),
     h("p", { class: "hint", text: "2026 in Zahlen, fünf Fragen, fünf Wörter fürs Kreuzworträtsel." }),
     h("div", { class: "actions" }, h("button", { class: "ghost solid", type: "button", text: "Öffnen", onclick: () => switchView("fragen") })));
 }
@@ -514,21 +541,23 @@ function peopleCard() {
     ...special.people.map((p) => h("button", { class: "prow", type: "button", onclick: () => openPerson(p.id) },
       h("strong", { text: p.name }),
       h("div", { class: "bar" }, h("div", { style: `width:${p.total ? (p.done / p.total) * 100 : 0}%` })),
-      h("span", { class: "hint", text: `${p.done}/${p.total} ›` })))));
+      h("span", { class: "hint", text: `${p.done}/${p.total}${p.changes ? " · " + p.changes + " ✎" : ""} ›` })))));
 }
 
 function statusChip(slot) { return chipFor(statusOf(slot)); }
 function chipFor(st) {
   if (st === "done" || st === "optional-done") return h("span", { class: "chip done" }, svg(ICON_CHECK), st === "done" ? "Erledigt" : "Dabei");
   if (st === "optional") return h("span", { class: "chip", text: "Optional" });
+  if (st === "changes") return h("span", { class: "chip todo", text: "Änderung erbeten" });
   return h("span", { class: "chip todo", text: "Offen" });
 }
 
 function slotCard(slot) {
   const data = special.entries[slot.id] || {};
-  const li = h("li", { class: "card scard" + (openSlot === slot.id ? " open" : ""), id: "card-" + slot.id },
+  const li = h("li", { class: "card scard" + (openSlot === slot.id ? " open" : "") + (statusOf(slot) === "changes" ? " changes" : ""), id: "card-" + slot.id },
     h("div", { class: "scard-head" }, h("h3", { text: slot.title }), statusChip(slot)),
-    h("p", { class: "hint", text: slot.intro }));
+    h("p", { class: "hint", text: slot.intro }),
+    reviewBox(reviewOf(slot)));
   if (openSlot === slot.id) return li.appendChild(slotForm(slot, data)), li;
 
   const photos = slot.fields.filter((f) => f.type === "photo" && data[f.key]);
@@ -539,7 +568,7 @@ function slotCard(slot) {
   })));
   // Once started, say what's still missing ("Fehlt noch: Song · Von wem?").
   const started = Object.keys(data).length > 0;
-  const missing = started && statusOf(slot) === "open" ? missingLabels(slot) : [];
+  const missing = started && ["open", "changes"].includes(statusOf(slot)) ? missingLabels(slot) : [];
   if (missing.length) li.append(h("p", { class: "missing", text: "Fehlt noch: " + missing.slice(0, 3).join(" · ") + (missing.length > 3 ? " …" : "") }));
   li.append(h("div", { class: "actions" }, h("button", {
     class: "ghost" + (started || slot.optional ? "" : " solid"), type: "button", text: started ? "Ansehen & ändern" : "Ausfüllen",
@@ -563,11 +592,14 @@ function slotForm(slot, data) {
     const id = `f-${slot.id}-${f.key}`;
     const label = h("label", { class: "field", for: f.type === "photo" ? null : id }, f.label, f.optional ? h("span", { class: "opt", text: " (freiwillig)" }) : null);
     if (f.type === "photo") { form.append(label, photoField(slot, f, data[f.key])); continue; }
+    if (f.type === "date" && f.hint) label.append(h("span", { class: "opt", text: " · " + f.hint }));
     const input = f.type === "textarea"
       ? h("textarea", { id, placeholder: f.hint || "", rows: 5 })
-      : h("input", { id, type: "text", placeholder: f.hint || "", autocomplete: "off", enterkeyhint: "next" });
+      : f.type === "date"
+        ? h("input", { id, type: "date", min: "2025-12-01", max: "2027-01-31" })
+        : h("input", { id, type: "text", placeholder: f.hint || "", autocomplete: "off", enterkeyhint: "next" });
     input.value = f.key in d ? d[f.key] : (data[f.key] ?? "");
-    input.addEventListener("input", (e) => { d[f.key] = e.target.value; });
+    input.addEventListener(f.type === "date" ? "change" : "input", (e) => { d[f.key] = e.target.value; });
     form.append(label, input);
   }
   const hasText = slot.fields.some((f) => f.type !== "photo");
@@ -609,14 +641,15 @@ function personHead() {
   return h("header", { class: "masthead" },
     h("p", { class: "eyebrow", text: "Kinderzeitung · " + other.title + " · Redaktion" }),
     h("h1", { text: other.name }),
-    h("p", { class: "meta", text: p.done === p.total ? "Alles erledigt" : `${p.done} von ${p.total} erledigt` }),
+    h("p", { class: "meta", text: (p.done === p.total ? "Alles erledigt" : `${p.done} von ${p.total} erledigt`)
+      + ((n) => n ? ` · ${n} ${n === 1 ? "Änderungswunsch" : "Änderungswünsche"} offen` : "")(Object.keys(other.reviews || {}).length) }),
     h("div", { class: "bar big" }, h("div", { style: `width:${p.total ? (p.done / p.total) * 100 : 0}%` })));
 }
 
 function personView() {
   const filled = (s) => Object.keys(other.entries[s.id] || {}).length > 0;
   // Required cards always (so gaps show), extras and further vacations only when filled in.
-  const shown = other.slots.filter((s) => filled(s) || (!s.optional && !s.follows));
+  const shown = other.slots.filter((s) => filled(s) || reviewOf(s, other) || (!s.optional && !s.follows));
   return [h("section", {},
     h("button", { class: "ghost back", type: "button", text: "← Zurück", onclick: () => { other = null; switchView("sonder"); } }),
     h("ul", { class: "items" }, shown.map(readCard)))];
@@ -624,19 +657,48 @@ function personView() {
 
 function readCard(slot) {
   const data = other.entries[slot.id] || {};
-  const li = h("li", { class: "card scard" },
-    h("div", { class: "scard-head" }, h("h3", { text: slot.title }), chipFor(other.progress.slots[slot.id])));
+  const li = h("li", { class: "card scard", id: "card-" + slot.id },
+    h("div", { class: "scard-head" }, h("h3", { text: slot.title }), chipFor(other.progress.slots[slot.id])),
+    reviewBox(reviewOf(slot, other), true));
   const fields = slot.fields.filter((f) => data[f.key]);
-  if (!fields.length) return li.appendChild(h("p", { class: "missing", text: "Noch nichts eingetragen." })), li;
+  if (!fields.length) li.append(h("p", { class: "missing", text: "Noch nichts eingetragen." }));
   for (const f of fields) {
     li.append(h("p", { class: "rlabel", text: f.label }));
     if (f.type === "photo") {
       const box = h("div", { class: "pthumb big" });
       showThumb(slot.id, f.key, box, 0, other.id);
       li.append(box);
-    } else li.append(h("p", { class: "rvalue", text: data[f.key] }));
+    } else li.append(h("p", { class: "rvalue", text: f.type === "date" ? dateText(data[f.key]) : data[f.key] }));
   }
+  li.append(reviewForm(slot));
   return li;
+}
+
+// Editor: ask for a change on this card, or mark the note as settled.
+function reviewForm(slot) {
+  const r = reviewOf(slot, other);
+  const wrap = h("div", { class: "rform" });
+  const send = async (note, okMsg) => {
+    try {
+      other = { ...(await post("special/review", { person: other.id, slot: slot.id, note })), id: other.id };
+      render();
+      document.getElementById("card-" + slot.id)?.scrollIntoView({ block: "nearest" });
+      toast(okMsg);
+    } catch (e) { toast(e.message, true); }
+  };
+  const openEditor = () => {
+    const ta = h("textarea", { "aria-label": "Was soll geändert werden?", placeholder: "Was soll geändert werden?" });
+    ta.value = r ? r.note : "";
+    wrap.replaceChildren(ta, h("div", { class: "actions" },
+      h("button", { class: "ghost solid", type: "button", text: "Änderung erbitten", onclick: () => ta.value.trim() && send(ta.value, "Änderungswunsch gespeichert.") }),
+      h("button", { class: "ghost", type: "button", text: "Abbrechen", onclick: () => wrap.replaceChildren(...buttons()) })));
+    ta.focus();
+  };
+  const buttons = () => [h("div", { class: "actions" },
+    h("button", { class: "ghost", type: "button", text: r ? "Notiz ändern" : "Änderung erbitten", onclick: openEditor }),
+    r ? h("button", { class: "ghost", type: "button", text: "Passt jetzt", onclick: () => send("", "Notiz entfernt.") }) : null)];
+  wrap.append(...buttons());
+  return wrap;
 }
 
 // Thumbnails: local preview right after an upload, else the server's (Drive needs a moment for fresh files).
